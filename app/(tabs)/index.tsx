@@ -1,98 +1,332 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+import {
+  API_CONFIG,
+  ControlEndpoints,
+  fetchTemperatureData,
+  sendControlCommand,
+  TempData
+} from '@/services/esp32-api';
+import { homeStyles as styles } from '@/styles/home.styles';
 
 export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+  // Temperature data state
+  const [tempData, setTempData] = useState<TempData | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+  // Control states
+  const [alarmActive, setAlarmActive] = useState(false);
+  const [ledIndicator, setLedIndicator] = useState(false);
+  const [displayActive, setDisplayActive] = useState(false);
+  const [controlLoading, setControlLoading] = useState<string | null>(null);
+
+  /**
+   * Fetch temperature data from ESP32
+   */
+  useEffect(() => {
+    let isMounted = true;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const fetchData = async () => {
+      if (!isMounted) return;
+
+      try {
+        console.log('Fetching temperature data...');
+        const data = await fetchTemperatureData();
+        console.log('Received data:', data);
+
+        if (isMounted) {
+          if (data.error) {
+            setError(data.error);
+            setConnected(false);
+          } else {
+            setTempData(data);
+            setConnected(true);
+            setError(null);
+            setLastUpdate(new Date());
+          }
+        }
+      } catch (err) {
+        if (isMounted) {
+          const errorMessage = err instanceof Error ? err.message : 'Failed to fetch temperature';
+          console.error('Fetch error:', errorMessage);
+          setError(errorMessage);
+          setConnected(false);
+        }
+      }
+    };
+
+    // Fetch immediately on mount
+    fetchData();
+
+    // Then poll at regular intervals
+    intervalId = setInterval(fetchData, API_CONFIG.POLL_INTERVAL);
+
+    // Cleanup on unmount
+    return () => {
+      isMounted = false;
+      if (intervalId) {
+        clearInterval(intervalId);
+      }
+    };
+  }, []);
+
+  /**
+   * Format time for display
+   */
+  const formatTime = (date: Date | null) => {
+    if (!date) return '--:--:--';
+    return date.toLocaleTimeString();
+  };
+
+  /**
+   * Format date for display
+   */
+  const formatDate = (date: Date | null) => {
+    if (!date) return '--/--/----';
+    return date.toLocaleDateString();
+  };
+
+  /**
+   * Toggle a control (alarm, LED, or display)
+   */
+  const toggleControl = async (endpoint: string, value: boolean, setter: (val: boolean) => void) => {
+    setControlLoading(endpoint);
+    try {
+      await sendControlCommand(endpoint, value);
+      setter(value);
+      console.log(`${endpoint} set to ${value}`);
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : `Failed to toggle ${endpoint}`;
+      console.error(`Control error (${endpoint}):`, errorMessage);
+      setError(errorMessage);
+    } finally {
+      setControlLoading(null);
+    }
+  };
+
+  /**
+   * Control handlers
+   */
+  const handleAlarmToggle = () => {
+    toggleControl(ControlEndpoints.ALARM, !alarmActive, setAlarmActive);
+  };
+
+  const handleLedToggle = () => {
+    toggleControl(ControlEndpoints.LED, !ledIndicator, setLedIndicator);
+  };
+
+  const handleDisplayToggle = () => {
+    toggleControl(ControlEndpoints.DISPLAY, !displayActive, setDisplayActive);
+  };
+
+  return (
+    <SafeAreaView style={styles.container}>
+      {/* Dashboard Header */}
+      <View style={styles.header}>
+        <View style={styles.headerTop}>
+          <Text style={styles.headerTitle}>HOME SECURITY</Text>
+          <View style={[styles.statusDot, connected ? styles.statusOnline : styles.statusOffline]} />
+        </View>
+        <Text style={styles.headerSubtitle}>Environmental Monitoring System</Text>
+      </View>
+
+      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
+        {/* System Status Bar */}
+        <View style={styles.statusBar}>
+          <View style={styles.statusItem}>
+            <Text style={styles.statusLabel}>SYSTEM</Text>
+            <Text style={[styles.statusValue, connected ? styles.textSuccess : styles.textDanger]}>
+              {connected ? 'ONLINE' : 'OFFLINE'}
+            </Text>
+          </View>
+          <View style={styles.statusDivider} />
+          <View style={styles.statusItem}>
+            <Text style={styles.statusLabel}>SENSORS</Text>
+            <Text style={styles.statusValue}>{connected ? '1/1' : '0/1'}</Text>
+          </View>
+          <View style={styles.statusDivider} />
+          <View style={styles.statusItem}>
+            <Text style={styles.statusLabel}>MODE</Text>
+            <Text style={styles.statusValue}>MONITOR</Text>
+          </View>
+        </View>
+
+        {/* Control Panel */}
+        <View style={styles.controlPanel}>
+          <View style={styles.controlHeader}>
+            <Text style={styles.controlHeaderTitle}>SYSTEM CONTROLS</Text>
+            <View style={styles.controlHeaderBadge}>
+              <Text style={styles.controlHeaderBadgeText}>MANUAL</Text>
+            </View>
+          </View>
+
+          <View style={styles.controlsGrid}>
+            {/* Alarm Control */}
+            <TouchableOpacity
+              style={styles.controlCard}
+              onPress={handleAlarmToggle}
+              disabled={controlLoading !== null}
+            >
+              <View style={styles.controlCardHeader}>
+                <View style={styles.controlIconContainer}>
+                  <Text style={styles.controlIcon}>🚨</Text>
+                </View>
+                <View style={[styles.controlStatusIndicator, alarmActive && styles.controlStatusActive]} />
+              </View>
+              <Text style={styles.controlLabel}>ALARM</Text>
+              <Text style={[styles.controlStatus, alarmActive && styles.controlStatusTextActive]}>
+                {controlLoading === ControlEndpoints.ALARM ? 'UPDATING...' : alarmActive ? 'ACTIVE' : 'INACTIVE'}
+              </Text>
+              {controlLoading === ControlEndpoints.ALARM && (
+                <ActivityIndicator size="small" color="#4A90E2" style={styles.controlLoader} />
+              )}
+            </TouchableOpacity>
+
+            {/* LED Indicator Control */}
+            <TouchableOpacity
+              style={styles.controlCard}
+              onPress={handleLedToggle}
+              disabled={controlLoading !== null}
+            >
+              <View style={styles.controlCardHeader}>
+                <View style={styles.controlIconContainer}>
+                  <Text style={styles.controlIcon}>💡</Text>
+                </View>
+                <View style={[styles.controlStatusIndicator, ledIndicator && styles.controlStatusActive]} />
+              </View>
+              <Text style={styles.controlLabel}>LED INDICATOR</Text>
+              <Text style={[styles.controlStatus, ledIndicator && styles.controlStatusTextActive]}>
+                {controlLoading === ControlEndpoints.LED ? 'UPDATING...' : ledIndicator ? 'ON' : 'OFF'}
+              </Text>
+              {controlLoading === ControlEndpoints.LED && (
+                <ActivityIndicator size="small" color="#4A90E2" style={styles.controlLoader} />
+              )}
+            </TouchableOpacity>
+
+            {/* Display Control */}
+            <TouchableOpacity
+              style={styles.controlCard}
+              onPress={handleDisplayToggle}
+              disabled={controlLoading !== null}
+            >
+              <View style={styles.controlCardHeader}>
+                <View style={styles.controlIconContainer}>
+                  <Text style={styles.controlIcon}>🖥️</Text>
+                </View>
+                <View style={[styles.controlStatusIndicator, displayActive && styles.controlStatusActive]} />
+              </View>
+              <Text style={styles.controlLabel}>DISPLAY</Text>
+              <Text style={[styles.controlStatus, displayActive && styles.controlStatusTextActive]}>
+                {controlLoading === ControlEndpoints.DISPLAY ? 'UPDATING...' : displayActive ? 'ON' : 'OFF'}
+              </Text>
+              {controlLoading === ControlEndpoints.DISPLAY && (
+                <ActivityIndicator size="small" color="#4A90E2" style={styles.controlLoader} />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* Error State */}
+        {error && !connected && (
+          <View style={styles.errorPanel}>
+            <View style={styles.errorHeader}>
+              <Text style={styles.errorIcon}>⚠</Text>
+              <Text style={styles.errorTitle}>SYSTEM ALERT</Text>
+            </View>
+            <Text style={styles.errorMessage}>{error}</Text>
+            <View style={styles.errorFooter}>
+              <ActivityIndicator size="small" color="#FF6B6B" />
+              <Text style={styles.errorRetry}>Auto-retry in progress...</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Loading State */}
+        {!error && !tempData && (
+          <View style={styles.loadingPanel}>
+            <ActivityIndicator size="large" color="#4A90E2" />
+            <Text style={styles.loadingText}>Establishing secure connection...</Text>
+            <Text style={styles.loadingSubtext}>Connecting to sensor network</Text>
+          </View>
+        )}
+
+        {/* Temperature Sensor Panel */}
+        {tempData && (
+          <View style={styles.sensorsContainer}>
+            <View style={styles.sensorPanel}>
+              <View style={styles.sensorHeader}>
+                <View style={styles.sensorHeaderLeft}>
+                  <View style={styles.sensorIcon}>
+                    <Text style={styles.sensorIconText}>🌡️</Text>
+                  </View>
+                  <View>
+                    <Text style={styles.sensorTitle}>TEMPERATURE SENSOR</Text>
+                    <Text style={styles.sensorId}>SENSOR ID: TMP-001</Text>
+                  </View>
+                </View>
+                <View style={styles.sensorStatusBadge}>
+                  <Text style={styles.sensorStatusText}>ACTIVE</Text>
+                </View>
+              </View>
+
+              <View style={styles.sensorBody}>
+                <View style={styles.readingCard}>
+                  <Text style={styles.readingLabel}>CURRENT READING</Text>
+                  <View style={styles.readingValueContainer}>
+                    <Text style={styles.readingValue}>{tempData.tempC.toFixed(1)}</Text>
+                    <Text style={styles.readingUnit}>°C</Text>
+                  </View>
+                  <Text style={styles.readingSecondary}>
+                    {tempData.tempF.toFixed(1)}°F
+                  </Text>
+                </View>
+
+                <View style={styles.sensorMetrics}>
+                  <View style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>HUMIDITY</Text>
+                    <Text style={styles.metricValue}>{tempData.humidity.toFixed(1)}%</Text>
+                  </View>
+                  <View style={styles.metricDivider} />
+                  <View style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>HEAT INDEX</Text>
+                    <Text style={styles.metricValue}>{tempData.heatC.toFixed(1)}°C</Text>
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.sensorFooter}>
+                <Text style={styles.sensorFooterText}>
+                  Last update: {formatTime(lastUpdate)}
+                </Text>
+                <Text style={styles.sensorFooterText}>
+                  {formatDate(lastUpdate)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* System Info */}
+        <View style={styles.systemInfo}>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Endpoint:</Text>
+            <Text style={styles.infoValue}>{API_CONFIG.ESP32_IP}/temp</Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Update Interval:</Text>
+            <Text style={styles.infoValue}>{API_CONFIG.POLL_INTERVAL / 1000}s</Text>
+          </View>
+          <View style={styles.infoRow}>
+            <Text style={styles.infoLabel}>Protocol:</Text>
+            <Text style={styles.infoValue}>HTTP/JSON</Text>
+          </View>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
-  },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
-  },
-});

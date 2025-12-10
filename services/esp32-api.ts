@@ -12,9 +12,8 @@ export interface TempData {
   error?: string;
 }
 
-export interface ControlResponse {
-  success: boolean;
-  message?: string;
+export interface ControlState {
+  active: boolean;
 }
 
 /**
@@ -36,6 +35,25 @@ export const fetchTemperatureData = async (): Promise<TempData> => {
 };
 
 /**
+ * Get current state of a control endpoint
+ * @param endpoint - The control endpoint (alarm, led, display)
+ */
+export const getControlState = async (endpoint: string): Promise<ControlState> => {
+  const response = await fetch(`http://${ESP32_IP}/${endpoint}`, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+  }
+
+  return await response.json();
+};
+
+/**
  * Send control command to ESP32
  * @param endpoint - The control endpoint (alarm, led, display)
  * @param active - The desired state (true/false)
@@ -43,7 +61,7 @@ export const fetchTemperatureData = async (): Promise<TempData> => {
 export const sendControlCommand = async (
   endpoint: string,
   active: boolean
-): Promise<void> => {
+): Promise<ControlState> => {
   const response = await fetch(`http://${ESP32_IP}/${endpoint}`, {
     method: 'POST',
     headers: {
@@ -55,6 +73,8 @@ export const sendControlCommand = async (
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
   }
+
+  return await response.json();
 };
 
 /**

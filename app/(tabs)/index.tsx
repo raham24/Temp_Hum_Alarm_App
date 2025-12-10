@@ -6,6 +6,7 @@ import {
   API_CONFIG,
   ControlEndpoints,
   fetchTemperatureData,
+  getControlState,
   sendControlCommand,
   TempData
 } from '@/services/esp32-api';
@@ -23,6 +24,30 @@ export default function HomeScreen() {
   const [ledIndicator, setLedIndicator] = useState(false);
   const [displayActive, setDisplayActive] = useState(false);
   const [controlLoading, setControlLoading] = useState<string | null>(null);
+
+  /**
+   * Fetch initial control states from ESP32
+   */
+  useEffect(() => {
+    const fetchInitialStates = async () => {
+      try {
+        const [alarmState, ledState, displayState] = await Promise.all([
+          getControlState(ControlEndpoints.ALARM),
+          getControlState(ControlEndpoints.LED),
+          getControlState(ControlEndpoints.DISPLAY),
+        ]);
+
+        setAlarmActive(alarmState.active);
+        setLedIndicator(ledState.active);
+        setDisplayActive(displayState.active);
+        console.log('Initial control states loaded:', { alarmState, ledState, displayState });
+      } catch (err) {
+        console.error('Failed to fetch initial control states:', err);
+      }
+    };
+
+    fetchInitialStates();
+  }, []);
 
   /**
    * Fetch temperature data from ESP32
@@ -97,9 +122,9 @@ export default function HomeScreen() {
   const toggleControl = async (endpoint: string, value: boolean, setter: (val: boolean) => void) => {
     setControlLoading(endpoint);
     try {
-      await sendControlCommand(endpoint, value);
-      setter(value);
-      console.log(`${endpoint} set to ${value}`);
+      const response = await sendControlCommand(endpoint, value);
+      setter(response.active);
+      console.log(`${endpoint} set to ${response.active}`);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : `Failed to toggle ${endpoint}`;
       console.error(`Control error (${endpoint}):`, errorMessage);
@@ -129,10 +154,10 @@ export default function HomeScreen() {
       {/* Dashboard Header */}
       <View style={styles.header}>
         <View style={styles.headerTop}>
-          <Text style={styles.headerTitle}>HOME SECURITY</Text>
+          <Text style={styles.headerTitle}>TEMPRATURE ALARM SYSTEM</Text>
           <View style={[styles.statusDot, connected ? styles.statusOnline : styles.statusOffline]} />
         </View>
-        <Text style={styles.headerSubtitle}>Environmental Monitoring System</Text>
+        <Text style={styles.headerSubtitle}>Embedded Systems Final Project</Text>
       </View>
 
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent}>
@@ -310,22 +335,6 @@ export default function HomeScreen() {
             </View>
           </View>
         )}
-
-        {/* System Info */}
-        <View style={styles.systemInfo}>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Endpoint:</Text>
-            <Text style={styles.infoValue}>{API_CONFIG.ESP32_IP}/temp</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Update Interval:</Text>
-            <Text style={styles.infoValue}>{API_CONFIG.POLL_INTERVAL / 1000}s</Text>
-          </View>
-          <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Protocol:</Text>
-            <Text style={styles.infoValue}>HTTP/JSON</Text>
-          </View>
-        </View>
       </ScrollView>
     </SafeAreaView>
   );
